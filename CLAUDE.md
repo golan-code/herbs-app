@@ -23,7 +23,7 @@ index.html, sw.js        הפניה ל-v2 + ניקוי הגרסה הישנה מ�
 firestore.rules          כללי האבטחה; tests/rules.test.mjs — בדיקות
 v2/index.html, app.css   האפליקציה
 v2/js/firebase.js        חיבור ל-Firebase (ב-localhost מתחבר לאמולטורים; ?prod = לפרויקט האמיתי)
-v2/js/access.js          בדיקת גישה, מסכי חסימה, CONTACT (וואטסאפ), MAX_MOVES, טיפ לאייפון
+v2/js/access.js          בדיקת גישה, מסכי חסימה, CONTACT (וואטסאפ), טיפ לאייפון
 v2/js/store.js           נתונים בזיכרון + שמירה מקומית (מועדפים, אחרונים)
 v2/js/app.js             ניתוב, ROUTES ו-NAV (הסרגל התחתון)
 v2/js/screens/*.js       מסך לכל קובץ
@@ -33,10 +33,14 @@ v2/data/images.json      תמונות (ציבורי). lessons.json — ריק; �
 
 ## גישה (תקציר)
 - מנהל: כניסה עם Google; מזוהה בכללים לפי SHA-256 של המייל (המייל לא מופיע בקוד).
-- משתמש: `?invite=CODE` → משתמש אנונימי. הקוד פעיל במכשיר אחד בכל רגע. 30 דקות ראשונות: מעבר מכשיר חינם
-  (אייפון: Safari → מסך הבית). אחר כך מעבר בלחיצה, עד 3 (`moves`). "איפוס מכשיר" מאפס גם את המונה.
-- שינוי 30 הדקות או 3 המעברים: גם ב-`firestore.rules` וגם ב-`v2/js/access.js`.
-- אוספים: `content/{meta, herbs-N}` (JSON מחולק), `invites/{code}`, `devices/{uid}`.
+- משתמש: `?invite=CODE` → משתמש אנונימי (= מכשיר). לכל קוד רשום Gmail (`email`). כדי לתפוס קוד, המשתמש מתחבר
+  עם Google במופע Firebase נפרד (`proveGmail` ב-firebase.js), שכותב הוכחה `bindings/{uid}` ומתנתק. Gmail אחר → נרשם
+  `wrongEmail` בקוד ומוצג באדום בדף הניהול.
+- הקוד פעיל במכשיר אחד. 30 דקות ראשונות: מעבר מכשיר חינם (אייפון: Safari → מסך הבית). אחר כך מכשיר חדש רק מבקש
+  (`pendingUid/At/Info`), והמנהל מאשר (מעביר `deviceUid` וכותב `devices/{uid}`) או דוחה.
+- קודים ישנים בלי Gmail: מכשיר שכבר מחובר ממשיך לעבוד; אחרת צריך "הגדרת Gmail" בדף הניהול.
+- שינוי 30 הדקות: גם ב-`firestore.rules` וגם ב-`v2/js/access.js`.
+- אוספים: `content/{meta, herbs-N}` (JSON מחולק), `invites/{code}`, `devices/{uid}`, `bindings/{uid}`.
 
 ## בדיקה מקומית
 ```

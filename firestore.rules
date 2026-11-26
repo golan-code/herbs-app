@@ -2,10 +2,12 @@ rules_version = '2';
 
 // גישת ניסיון לאפליקציית צמחי המרפא.
 // - content/*  התוכן המקצועי. קריאה: אדמין, או מכשיר שמחזיק קוד הזמנה תקף. כתיבה: אדמין בלבד.
-// - invites/*  קודי הזמנה. מזהה המסמך הוא הקוד עצמו. האדמין מנהל.
-//              הקוד פעיל בכל רגע במכשיר אחד. משתמש יכול לתפוס קוד פנוי, להעביר אותו למכשיר אחר
-//              (חינם ב-30 הדקות הראשונות, ואחר כך עד 3 מעברים נספרים), ולעדכן "כניסה אחרונה".
-// - devices/{uid}  איזה קוד שייך למכשיר (משתמש אנונימי). נכתב יחד עם תפיסת הקוד.
+// - invites/*  קודי הזמנה. מזהה המסמך הוא הקוד עצמו. האדמין מנהל. לכל קוד רשום Gmail (email).
+//              הקוד פעיל בכל רגע במכשיר אחד (משתמש אנונימי = מכשיר). כדי לתפוס קוד, המכשיר צריך
+//              הוכחה שבעל ה-Gmail הרשום התחבר בו (bindings). מעבר חינם רק ב-30 הדקות הראשונות;
+//              אחר כך מכשיר חדש רק מבקש (pending), והאדמין מאשר. ניסיון עם Gmail אחר נרשם (wrongEmail).
+// - bindings/{uid}  הוכחה: חשבון Google (עם המייל שלו) התחבר במכשיר uid. נכתב מחיבור Google.
+// - devices/{uid}  איזה קוד שייך למכשיר (משתמש אנונימי). נכתב יחד עם תפיסת הקוד, או ע"י האדמין באישור.
 // כל השאר חסום.
 service cloud.firestore {
   match /databases/{database}/documents {
@@ -20,6 +22,22 @@ service cloud.firestore {
     }
 
     function signedIn() { return request.auth != null; }
+
+    function googleUser() {
+      return request.auth != null
+        && request.auth.token.firebase.sign_in_provider == 'google.com'
+        && request.auth.token.email_verified == true;
+    }
+
+    function bindingPath(uid) { return /databases/$(database)/documents/bindings/$(uid); }
+
+    // המכשיר הזה הוכיח שבעל ה-Gmail הרשום בקוד התחבר בו
+    function bound(inv) {
+      return exists(bindingPath(request.auth.uid))
+        && inv.get('email', '') is string
+        && inv.get('email', '') != ''
+        && get(bindingPath(request.auth.uid)).data.email == inv.get('email', '');
+    }
 
     function invitePath(code) { return /databases/$(database)/documents/invites/$(code); }
     function devicePath(uid) { return /databases/$(database)/documents/devices/$(uid); }
@@ -56,7 +74,7 @@ service cloud.firestore {
       allow create, delete: if isAdmin();
 
       allow update: if isAdmin()
-        || claimFresh(code) || freeMove(code) || countedMove(code)
+        || claimFresh(code) || freeMove(code) || requestDevice() || wrongAttempt()
         // עדכון "כניסה אחרונה" על ידי המכשיר שמחזיק בקוד
         || (signedIn()
             && resource.data.deviceUid == request.auth.uid
@@ -71,6 +89,7 @@ service cloud.firestore {
         && resource.data.expiresAt > request.time
         && request.resource.data.deviceUid == request.auth.uid
         && request.resource.data.lastSeen == request.time
+        && bound(resource.data)
         && getAfter(devicePath(request.auth.uid)).data.code == code;
     }
 
@@ -96,15 +115,40 @@ service cloud.firestore {
         && onlyChanged(['deviceUid', 'lastSeen']);
     }
 
-    // מעבר אחרי החלון: נספר, עד 3 פעמים
-    function countedMove(code) {
-      return resource.data.deviceUid != null
+    // מכשיר חדש אחרי החלון: רק בקשה לאישור האדמין (לא מקבל גישה)
+    function requestDevice() {
+      return signedIn()
+        && resource.data.locked == false
+        && resource.data.expiresAt > request.time
+        && resource.data.deviceUid != null
         && resource.data.deviceUid != request.auth.uid
-        && !inFreeWindow()
-        && resource.data.get('moves', 0) < 3
-        && takeOk(code)
-        && onlyChanged(['deviceUid', 'lastSeen', 'moves'])
-        && request.resource.data.moves == resource.data.get('moves', 0) + 1;
+        && bound(resource.data)
+        && onlyChanged(['pendingUid', 'pendingAt', 'pendingInfo'])
+        && request.resource.data.pendingUid == request.auth.uid
+        && request.resource.data.pendingAt == request.time
+        && request.resource.data.pendingInfo is string
+        && request.resource.data.pendingInfo.size() <= 120;
+    }
+
+    // מישהו התחבר עם Gmail אחר מזה שרשום בקוד: נרשם כדי שהאדמין יראה
+    function wrongAttempt() {
+      return googleUser()
+        && request.auth.token.email.lower() != resource.data.get('email', '')
+        && onlyChanged(['wrongEmail', 'wrongAt'])
+        && request.resource.data.wrongEmail == request.auth.token.email.lower()
+        && request.resource.data.wrongAt == request.time;
+    }
+
+    // ---------- הוכחת Gmail במכשיר ----------
+    // נכתב מחיבור Google (באפליקציה: מופע Firebase נפרד, בלי לשמור את חיבור ה-Google).
+    // המייל חייב להיות המייל של החשבון שמחובר באמת.
+    match /bindings/{uid} {
+      allow get: if isAdmin() || (signedIn() && request.auth.uid == uid);
+      allow create, update: if googleUser()
+        && request.resource.data.keys().hasOnly(['email', 'at'])
+        && request.resource.data.email == request.auth.token.email.lower()
+        && request.resource.data.at == request.time;
+      allow delete: if isAdmin();
     }
 
     // ---------- מכשיר → קוד ----------
@@ -118,6 +162,9 @@ service cloud.firestore {
         && request.resource.data.at == request.time
         && getAfter(invitePath(request.resource.data.code)).data.deviceUid == uid;
       allow delete: if isAdmin();
+      // אישור מכשיר חדש ע"י האדמין
+      allow create, update: if isAdmin()
+        && request.resource.data.keys().hasOnly(['code', 'at']);
     }
 
     match /{document=**} {

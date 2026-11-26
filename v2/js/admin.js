@@ -1,15 +1,14 @@
 // דף הניהול: כניסה עם Google (רק המייל של המנהל, נאכף בכללי האבטחה), יצירת קודים וניהולם, העלאת הנתונים.
 import { auth, db, F, ready, isGoogle, signInGoogle, signOut } from './firebase.js';
-import { MAX_MOVES } from './access.js';
 
 const $ = s => document.querySelector(s);
 const app = $('#app');
 const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 const BASE = new URL('./', location.href).href;
 const linkFor = code => BASE + '?invite=' + encodeURIComponent(code);
-const waFor = (name, code) => 'https://wa.me/?text=' + encodeURIComponent(
+const waFor = (name, code, email) => 'https://wa.me/?text=' + encodeURIComponent(
   `שלום ${name}, זה הקישור האישי שלך לאפליקציית צמחי המרפא:\n${linkFor(code)}\n\n` +
-  `הקישור עובד בכל פעם במכשיר אחד.\n` +
+  `הכניסה עם חשבון ה-Google שלך${email ? ` (${email})` : ''}. הגישה ננעלת למכשיר הראשון שנכנסים ממנו.\n` +
   `באייפון: פתחו את הקישור, לחצו על כפתור השיתוף ← "הוסף למסך הבית", ומעכשיו היכנסו מהאייקון.`);
 const UNIT = { d: 864e5, h: 36e5, m: 6e4 };
 const fmt = ts => ts ? new Date(ts.toMillis()).toLocaleString('he-IL', { day: 'numeric', month: 'numeric', year: '2-digit', hour: '2-digit', minute: '2-digit' }) : '—';
@@ -19,7 +18,10 @@ function newCode() {
   return [...r].map(x => abc[x % abc.length]).join('');
 }
 
+const okEmail = v => /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(v);
+
 function status(d) {
+  if (d.pendingUid && d.pendingUid !== d.deviceUid) return ['pend', 'בקשה למכשיר חדש'];
   if (d.locked) return ['lock', 'נעול'];
   if (!d.expiresAt || d.expiresAt.toMillis() <= Date.now()) return ['exp', 'פג תוקף'];
   if (!d.deviceUid) return ['wait', 'ממתין לכניסה'];
@@ -54,6 +56,7 @@ function shell(user) {
   <section class="card"><h2>קוד חדש</h2>
     <form id="new" class="row" autocomplete="off">
       <div class="grow"><label for="nm">שם</label><input id="nm" required maxlength="80" placeholder="למשל: דנה כהן"></div>
+      <div class="grow"><label for="em">חשבון Google (Gmail)</label><input id="em" type="email" required dir="ltr" placeholder="dana@gmail.com"></div>
       <div><label for="num">תוקף</label><input id="num" type="number" min="1" max="3650" value="14" required inputmode="numeric"></div>
       <div><label for="unit">יחידה</label><select id="unit"><option value="d">ימים</option><option value="h">שעות</option><option value="m">דקות</option></select></div>
       <button class="b" id="mk">יצירת קישור</button>
@@ -63,7 +66,7 @@ function shell(user) {
   </section>
 
   <section class="card"><h2>קודים</h2>
-    <div class="filters" id="flt">${[['all', 'הכל'], ['ok', 'פעיל'], ['wait', 'ממתין'], ['lock', 'נעול'], ['exp', 'פג תוקף']].map(([k, t]) => `<button data-f="${k}" class="${k === filter ? 'on' : ''}">${t}</button>`).join('')}</div>
+    <div class="filters" id="flt">${[['all', 'הכל'], ['pend', 'בקשות'], ['ok', 'פעיל'], ['wait', 'ממתין'], ['lock', 'נעול'], ['exp', 'פג תוקף']].map(([k, t]) => `<button data-f="${k}" class="${k === filter ? 'on' : ''}">${t}</button>`).join('')}</div>
     <div class="list" id="list"><p class="msg">טוען…</p></div>
   </section>
 
@@ -86,22 +89,23 @@ function shell(user) {
 
 async function createInvite(e) {
   e.preventDefault();
-  const name = $('#nm').value.trim(), num = +$('#num').value, unit = $('#unit').value;
+  const name = $('#nm').value.trim(), num = +$('#num').value, unit = $('#unit').value, email = $('#em').value.trim().toLowerCase();
   if (!name || !(num > 0)) return;
+  if (!okEmail(email)) { alert('כתובת ה-Gmail לא תקינה'); return; }
   $('#mk').disabled = true;
   try {
     const code = newCode();
     await F.setDoc(F.doc(db, 'invites', code), {
       name, days: unit === 'd' ? num : +(num * UNIT[unit] / UNIT.d).toFixed(4),
       createdAt: F.serverTimestamp(), expiresAt: F.Timestamp.fromMillis(Date.now() + num * UNIT[unit]),
-      locked: false, deviceUid: null, claimedAt: null, lastSeen: null, moves: 0,
+      locked: false, deviceUid: null, claimedAt: null, lastSeen: null, email,
     });
     $('#rname').textContent = 'הקישור של ' + name;
     $('#lnk').textContent = linkFor(code);
-    $('#wa').href = waFor(name, code);
+    $('#wa').href = waFor(name, code, email);
     $('#cp').onclick = () => copy(linkFor(code), $('#cp'));
     $('#res').style.display = 'block';
-    $('#nm').value = '';
+    $('#nm').value = ''; $('#em').value = '';
   } catch (err) { alert('היצירה נכשלה: ' + (err.code || err.message)); }
   $('#mk').disabled = false;
 }
@@ -113,15 +117,21 @@ function drawList() {
     const [cls, txt] = status(d);
     return `<div class="inv" data-code="${esc(d.id)}">
       <div class="top"><span class="name">${esc(d.name)}</span><span class="st ${cls}">${txt}</span></div>
-      <div class="meta"><span>תפוגה</span><span>${fmt(d.expiresAt)}</span><span>כניסה אחרונה</span><span>${fmt(d.lastSeen)}</span>
+      ${d.pendingUid && d.pendingUid !== d.deviceUid ? `<div class="alert"><b>מכשיר חדש מבקש גישה</b> · ${esc(d.pendingInfo || '')} · ${fmt(d.pendingAt)}<br>
+        אם ${esc(d.name)} לא החליף מכשיר, ייתכן שהפרטים שלו הועברו למישהו אחר.
+        <div class="acts" style="margin-top:8px"><button class="b sm" data-a="approve">אישור (המכשיר הקודם ינותק)</button><button class="b warn sm" data-a="reject">דחייה</button></div></div>` : ''}
+      ${d.wrongEmail ? `<div class="alert">ניסיון כניסה עם חשבון אחר: <span dir="ltr">${esc(d.wrongEmail)}</span> · ${fmt(d.wrongAt)}
+        <button class="b alt sm" data-a="clearwrong" style="margin-inline-start:6px">הבנתי</button></div>` : ''}
+      <div class="meta"><span>Gmail</span><span dir="ltr" style="text-align:right">${d.email ? esc(d.email) : '<b class="err">לא הוגדר</b>'}</span><span>תפוגה</span><span>${fmt(d.expiresAt)}</span><span>כניסה אחרונה</span><span>${fmt(d.lastSeen)}</span>
         <span>מכשיר</span><span>${d.deviceUid ? 'מחובר' : 'עוד לא נכנס'}</span>
-        <span>מעברי מכשיר</span><span${(d.moves || 0) >= MAX_MOVES ? ' class="err"' : ''}>${d.moves || 0} מתוך ${MAX_MOVES}</span><span>קוד</span><span dir="ltr" style="text-align:right">${esc(d.id)}</span></div>
+<span>קוד</span><span dir="ltr" style="text-align:right">${esc(d.id)}</span></div>
       <div class="acts">
         ${d.locked ? '<button class="b sm" data-a="unlock">שחרור</button>' : '<button class="b warn sm" data-a="lock">נעילה</button>'}
         <button class="b alt sm" data-a="extend">הארכה</button>
-        <button class="b alt sm" data-a="reset"${d.deviceUid || d.moves ? '' : ' disabled'}>איפוס מכשיר</button>
+        <button class="b alt sm" data-a="email">${d.email ? 'שינוי Gmail' : 'הגדרת Gmail'}</button>
+        <button class="b alt sm" data-a="reset"${d.deviceUid ? '' : ' disabled'}>איפוס מכשיר</button>
         <button class="b alt sm" data-a="copy">העתקת קישור</button>
-        <a class="b wa sm" href="${esc(waFor(d.name, d.id))}" target="_blank" rel="noopener">וואטסאפ</a>
+        <a class="b wa sm" href="${esc(waFor(d.name, d.id, d.email))}" target="_blank" rel="noopener">וואטסאפ</a>
         <button class="b warn sm" data-a="del">מחיקה</button>
       </div></div>`;
   }).join('');
@@ -142,8 +152,24 @@ async function onAction(e) {
         await F.updateDoc(ref, { expiresAt: F.Timestamp.fromMillis(from + n * UNIT.d) }); break;
       }
       case 'reset':
-        if (!confirm(`לאפס את "${d.name}"? המכשיר הבא שיפתח את הקישור יקבל את הגישה, ומונה המעברים יתאפס.`)) return;
-        await F.updateDoc(ref, { deviceUid: null, claimedAt: null, moves: 0 }); break;
+        if (!confirm(`לאפס את "${d.name}"? המכשיר הבא שייכנס עם ה-Gmail הרשום יקבל את הגישה.`)) return;
+        await F.updateDoc(ref, { deviceUid: null, claimedAt: null, pendingUid: null, pendingAt: null, pendingInfo: null }); break;
+      case 'approve': {
+        if (!confirm(`לאשר את המכשיר החדש של "${d.name}" (${d.pendingInfo || ''})? המכשיר הקודם יאבד גישה.`)) return;
+        const b = F.writeBatch(db);
+        b.update(ref, { deviceUid: d.pendingUid, pendingUid: null, pendingAt: null, pendingInfo: null, lastSeen: null });
+        b.set(F.doc(db, 'devices', d.pendingUid), { code, at: F.serverTimestamp() });
+        await b.commit(); break;
+      }
+      case 'reject': await F.updateDoc(ref, { pendingUid: null, pendingAt: null, pendingInfo: null }); break;
+      case 'clearwrong': await F.updateDoc(ref, { wrongEmail: null, wrongAt: null }); break;
+      case 'email': {
+        const v = prompt(`חשבון ה-Gmail של "${d.name}":`, d.email || '');
+        if (v == null) return;
+        const em = v.trim().toLowerCase();
+        if (!okEmail(em)) { alert('כתובת לא תקינה'); return; }
+        await F.updateDoc(ref, { email: em }); break;
+      }
       case 'del': {
         // הקלדת השם מוודאת שמוחקים את הכרטיס הנכון (אחרי מחיקה הכרטיסים זזים, וקל ללחוץ על הלא נכון)
         const v = prompt(`מחיקת הקוד של "${d.name}". הקישור יפסיק לעבוד, ואי אפשר לבטל את זה.\nכדי לאשר, הקלד את השם: ${d.name}`);

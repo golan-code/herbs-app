@@ -16,7 +16,7 @@ before(async () => {
 after(() => env.cleanup());
 
 const inFuture = (ms = 864e5) => Timestamp.fromMillis(Date.now() + ms);
-const invite = (extra = {}) => ({ name: 'דנה', days: 14, createdAt: Timestamp.now(), expiresAt: inFuture(), locked: false, deviceUid: null, claimedAt: null, lastSeen: null, moves: 0, ...extra });
+const invite = (extra = {}) => ({ name: 'דנה', days: 14, createdAt: Timestamp.now(), expiresAt: inFuture(), locked: false, deviceUid: null, claimedAt: null, lastSeen: null, email: 'dana@gmail.com', ...extra });
 
 beforeEach(async () => {
   await env.clearFirestore();
@@ -31,9 +31,11 @@ beforeEach(async () => {
     await setDoc(doc(db, 'devices/dev1'), { code: 'TAKEN', at: Timestamp.now() });
     // קוד שנתפס לפני דקה במכשיר dev2 (עדיין בחלון המעבר)
     await setDoc(doc(db, 'invites/FRESH'), invite({ deviceUid: 'dev2', claimedAt: Timestamp.fromMillis(Date.now() - 6e4) }));
-    // קוד שכבר הועבר 3 פעמים
-    await setDoc(doc(db, 'invites/MAXED'), invite({ deviceUid: 'dev3', claimedAt: Timestamp.fromMillis(Date.now() - 36e5), moves: 3 }));
-    await setDoc(doc(db, 'devices/dev3'), { code: 'MAXED', at: Timestamp.now() });
+    // קוד ישן בלי Gmail
+    await setDoc(doc(db, 'invites/NOMAIL'), invite({ email: null }));
+    // הוכחות Gmail: מכשירים שבהם דנה התחברה, ומכשיר שבו התחבר מישהו אחר
+    for (const u of ['u1', 'other', 'dev2b', 'a', 'b', 'c', 'n', 'pend']) await setDoc(doc(db, 'bindings', u), { email: 'dana@gmail.com', at: Timestamp.now() });
+    await setDoc(doc(db, 'bindings/david'), { email: 'david@gmail.com', at: Timestamp.now() });
   });
 });
 
@@ -58,34 +60,71 @@ test('משתמש אנונימי בלי קוד לא קורא תוכן', async () 
   await assertFails(getDocs(collection(anon('x'), 'content')));
 });
 
-test('תפיסת קוד פנוי ואז קריאת תוכן', async () => {
+const google = (email, uid = 'g-' + email) => env.authenticatedContext(uid, { email, email_verified: true, firebase: { sign_in_provider: 'google.com' } }).firestore();
+
+test('תפיסת קוד פנוי ואז קריאת תוכן (מכשיר עם הוכחת Gmail נכון)', async () => {
   const db = anon('u1');
   await assertSucceeds(claim(db, 'u1', 'FREE1'));
   await assertSucceeds(getDocs(collection(db, 'content')));
 });
 
-test('מכשיר שני: אחרי החלון, מעבר רק אם נספר (moves+1), והמכשיר הקודם מאבד גישה', async () => {
+test('בלי הוכחת Gmail, או עם Gmail אחר: אי אפשר לתפוס קוד', async () => {
+  await assertFails(claim(anon('nobind'), 'nobind', 'FREE1'));
+  await assertFails(claim(anon('david'), 'david', 'FREE1'));
+  await assertFails(getDocs(collection(anon('david'), 'content')));
+});
+
+test('קוד בלי Gmail רשום: אי אפשר לתפוס', async () => {
+  await assertFails(claim(anon('u1'), 'u1', 'NOMAIL'));
+});
+
+test('הוכחת Gmail: רק עם המייל האמיתי של החשבון המחובר', async () => {
+  await assertSucceeds(setDoc(doc(google('dana@gmail.com'), 'bindings/newdev'), { email: 'dana@gmail.com', at: serverTimestamp() }));
+  await assertFails(setDoc(doc(google('david@gmail.com'), 'bindings/newdev'), { email: 'dana@gmail.com', at: serverTimestamp() }));
+  await assertFails(setDoc(doc(anon('newdev'), 'bindings/newdev'), { email: 'dana@gmail.com', at: serverTimestamp() }));
+  const unv = env.authenticatedContext('x', { email: 'dana@gmail.com', email_verified: false, firebase: { sign_in_provider: 'google.com' } }).firestore();
+  await assertFails(setDoc(doc(unv, 'bindings/newdev'), { email: 'dana@gmail.com', at: serverTimestamp() }));
+});
+
+test('מכשיר שני אחרי החלון: לא יכול לתפוס, רק לבקש אישור; המכשיר הקודם ממשיך', async () => {
   const db = anon('other');
-  await assertSucceeds(getDoc(doc(db, 'invites/TAKEN')));           // רואה את המצב כדי להציע העברה
-  await assertFails(getDocs(collection(db, 'content')));
+  await assertSucceeds(getDoc(doc(db, 'invites/TAKEN')));
   await assertFails(claim(db, 'other', 'TAKEN', 'fresh'));
-  await assertFails(claim(db, 'other', 'TAKEN', 'free'));            // מחוץ לחלון החינם
-  await assertFails(claim(db, 'other', 'TAKEN', 5));                 // קפיצה במונה
-  await assertSucceeds(claim(db, 'other', 'TAKEN', 1));
-  await assertSucceeds(getDocs(collection(db, 'content')));
-  await assertFails(getDocs(collection(anon('dev1'), 'content')));   // הקודם בחוץ
+  await assertFails(claim(db, 'other', 'TAKEN', 'free'));
+  await assertFails(claim(db, 'other', 'TAKEN', 1));
+  await assertSucceeds(updateDoc(doc(db, 'invites/TAKEN'), { pendingUid: 'other', pendingAt: serverTimestamp(), pendingInfo: 'iPhone · Safari' }));
+  await assertFails(getDocs(collection(db, 'content')));
+  await assertSucceeds(getDocs(collection(anon('dev1'), 'content')));
 });
 
-test('אחרי 3 מעברים: אין עוד מעבר', async () => {
-  await assertFails(claim(anon('n'), 'n', 'MAXED', 4));
-  await assertFails(claim(anon('n'), 'n', 'MAXED', 'free'));
-  await assertSucceeds(getDocs(collection(anon('dev3'), 'content'))); // המכשיר הנוכחי ממשיך לעבוד
+test('בקשת מכשיר: רק עם הוכחת Gmail נכון, ורק בשם המכשיר עצמו', async () => {
+  await assertFails(updateDoc(doc(anon('david'), 'invites/TAKEN'), { pendingUid: 'david', pendingAt: serverTimestamp(), pendingInfo: 'x' }));
+  await assertFails(updateDoc(doc(anon('other'), 'invites/TAKEN'), { pendingUid: 'someone', pendingAt: serverTimestamp(), pendingInfo: 'x' }));
+  await assertFails(updateDoc(doc(anon('other'), 'invites/TAKEN'), { pendingUid: 'other', pendingAt: serverTimestamp(), pendingInfo: 'x', deviceUid: 'other' }));
 });
 
-test('בתוך 30 הדקות הראשונות: מעבר חינם, בלי לגעת במונה', async () => {
-  await assertFails(claim(anon('dev2b'), 'dev2b', 'FRESH', 1));
+test('אישור האדמין מעביר את הגישה למכשיר החדש', async () => {
+  const adm = env.authenticatedContext('admin', ADMIN).firestore();
+  const b = writeBatch(adm);
+  b.update(doc(adm, 'invites/TAKEN'), { deviceUid: 'pend', pendingUid: null, pendingAt: null, pendingInfo: null });
+  b.set(doc(adm, 'devices/pend'), { code: 'TAKEN', at: serverTimestamp() });
+  await assertSucceeds(b.commit());
+  await assertSucceeds(getDocs(collection(anon('pend'), 'content')));
+  await assertFails(getDocs(collection(anon('dev1'), 'content')));
+});
+
+test('ניסיון עם Gmail אחר נרשם, אבל רק בשם המייל האמיתי', async () => {
+  const dv = google('david@gmail.com');
+  await assertSucceeds(updateDoc(doc(dv, 'invites/TAKEN'), { wrongEmail: 'david@gmail.com', wrongAt: serverTimestamp() }));
+  await assertFails(updateDoc(doc(dv, 'invites/TAKEN'), { wrongEmail: 'x@gmail.com', wrongAt: serverTimestamp() }));
+  await assertFails(updateDoc(doc(dv, 'invites/TAKEN'), { wrongEmail: 'david@gmail.com', wrongAt: serverTimestamp(), locked: true }));
+  await assertFails(updateDoc(doc(google('dana@gmail.com'), 'invites/TAKEN'), { wrongEmail: 'dana@gmail.com', wrongAt: serverTimestamp() }));
+});
+
+test('בתוך 30 הדקות הראשונות: מעבר חינם (Safari → מסך הבית), עם הוכחת Gmail', async () => {
   await assertSucceeds(claim(anon('dev2b'), 'dev2b', 'FRESH', 'free'));
   await assertSucceeds(getDocs(collection(anon('dev2b'), 'content')));
+  await assertFails(claim(anon('david'), 'david', 'FRESH', 'free'));
 });
 
 test('המכשיר הנכון קורא, ומעדכן כניסה אחרונה בלבד', async () => {
@@ -93,7 +132,7 @@ test('המכשיר הנכון קורא, ומעדכן כניסה אחרונה ב�
   await assertSucceeds(getDocs(collection(db, 'content')));
   await assertSucceeds(updateDoc(doc(db, 'invites/TAKEN'), { lastSeen: serverTimestamp() }));
   await assertFails(updateDoc(doc(db, 'invites/TAKEN'), { expiresAt: inFuture(1e10) }));
-  await assertFails(updateDoc(doc(db, 'invites/TAKEN'), { moves: 0 }));
+  await assertFails(updateDoc(doc(db, 'invites/TAKEN'), { email: 'evil@gmail.com' }));
   await assertFails(updateDoc(doc(db, 'invites/TAKEN'), { locked: false, lastSeen: serverTimestamp() , name: 'x' }));
 });
 
@@ -122,6 +161,7 @@ test('משתמש לא יכול לכתוב תוכן, ליצור קוד או לר�
 
 test('אי אפשר להצביע את המכשיר על קוד של מישהו אחר', async () => {
   await assertFails(setDoc(doc(anon('evil'), 'devices/evil'), { code: 'TAKEN', at: serverTimestamp() }));
+  await assertFails(setDoc(doc(anon('other'), 'devices/other'), { code: 'TAKEN', at: serverTimestamp() }));
 });
 
 test('אדמין: קורא, כותב ומנהל קודים', async () => {
@@ -130,7 +170,7 @@ test('אדמין: קורא, כותב ומנהל קודים', async () => {
   await assertSucceeds(setDoc(doc(db, 'content/herbs-0'), { json: '[1]' }));
   await assertSucceeds(getDocs(collection(db, 'invites')));
   await assertSucceeds(setDoc(doc(db, 'invites/NEW'), invite()));
-  await assertSucceeds(updateDoc(doc(db, 'invites/TAKEN'), { locked: true, deviceUid: null, moves: 0 }));
+  await assertSucceeds(updateDoc(doc(db, 'invites/TAKEN'), { locked: true, deviceUid: null, email: 'new@gmail.com' }));
   await assertSucceeds(deleteDoc(doc(db, 'invites/NEW')));
 });
 

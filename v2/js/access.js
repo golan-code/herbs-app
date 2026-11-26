@@ -1,10 +1,10 @@
-// גישה לאפליקציה: קוד הזמנה אישי (?invite=CODE) שננעל למכשיר הראשון, או כניסת מנהל עם Google (מ-admin.html, או מהקישור הקטן "כניסת מנהל" במסכי החסימה).
+// גישה לאפליקציה: קוד הזמנה אישי (?invite=CODE) + כניסה עם ה-Gmail שרשום בקוד. הקוד ננעל למכשיר הראשון; מכשיר חדש ממתין לאישור המנהל.
+// או או כניסת מנהל עם Google (מ-admin.html, או מהקישור הקטן "כניסת מנהל" במסכי החסימה).
 // ההגנה האמיתית בכללי האבטחה (firestore.rules); כאן רק הזרימה והמסכים.
-import { auth, db, A, F, ready, isGoogle, signInGoogle, signOut, loadContent } from './firebase.js';
+import { auth, db, A, F, ready, isGoogle, signInGoogle, signOut, loadContent, proveGmail } from './firebase.js';
 
 // דרך ליצור קשר שמופיעה במסכי החסימה. whatsapp: מספר בפורמט בינלאומי בלי + (למשל 972501234567)
 export const CONTACT = { whatsapp: '972523321490', email: '' };
-export const MAX_MOVES = 3;      // חייב להתאים ל-firestore.rules
 const FREE_MS = 30 * 60e3;      // חלון המעבר החינם, גם הוא כמו בכללים
 
 const KEY = 'herbs2:invite';
@@ -43,19 +43,28 @@ function iosKeepCode(code) {
   setUrlCode(code);
 }
 
-// kind: 'fresh' (קוד פנוי), 'free' (מעבר בחלון החינם), 'count' (מעבר נספר)
-async function take(uid, code, kind, moves = 0) {
+// kind: 'fresh' (קוד פנוי), 'free' (מעבר בחלון החינם)
+async function take(uid, code, kind) {
   const b = F.writeBatch(db), ts = F.serverTimestamp();
   b.update(F.doc(db, 'invites', code),
-    kind === 'fresh' ? { deviceUid: uid, claimedAt: ts, lastSeen: ts }
-    : kind === 'free' ? { deviceUid: uid, lastSeen: ts }
-    : { deviceUid: uid, lastSeen: ts, moves: moves + 1 });
+    kind === 'fresh' ? { deviceUid: uid, claimedAt: ts, lastSeen: ts } : { deviceUid: uid, lastSeen: ts });
   b.set(F.doc(db, 'devices', uid), { code, at: ts });
   await b.commit();
 }
 
 const ended = d => d.locked || !d.expiresAt || d.expiresAt.toMillis() <= Date.now();
 const inFree = d => d.claimedAt && Date.now() < d.claimedAt.toMillis() + FREE_MS;
+
+// תיאור קצר של המכשיר, כדי שהמנהל יזהה בקשה למכשיר חדש
+function deviceInfo() {
+  const ua = navigator.userAgent;
+  const os = /iPhone/.test(ua) ? 'iPhone' : /iPad/.test(ua) || (IOS && /Macintosh/.test(ua)) ? 'iPad' : /Android/.test(ua) ? 'Android'
+    : /Macintosh/.test(ua) ? 'Mac' : /Windows/.test(ua) ? 'Windows' : 'מכשיר אחר';
+  const br = /EdgA?\//.test(ua) ? 'Edge' : /SamsungBrowser/.test(ua) ? 'Samsung' : /CriOS|Chrome\//.test(ua) ? 'Chrome' : /FxiOS|Firefox\//.test(ua) ? 'Firefox' : /Safari\//.test(ua) ? 'Safari' : '';
+  return [os, IOS && navigator.standalone ? 'מסך הבית' : br].filter(Boolean).join(' · ').slice(0, 120);
+}
+// y***@gmail.com — רמז לאיזה חשבון להתחבר, בלי לחשוף את כל המייל למי שקיבל את הקישור
+const mask = e => (e || '').replace(/^(.)[^@]*/, '$1***');
 
 // מחזיר את רשימת הצמחים, או זורק שגיאה עם blocked = סוג מסך החסימה
 export async function gate() {
@@ -75,6 +84,7 @@ export async function gate() {
   store.set(code);
   if (IOS_SAFARI) iosKeepCode(code); else setUrlCode(null);
   if (!user) user = (await A.signInAnonymously(auth)).user;
+  const uid = user.uid;
 
   const ref = F.doc(db, 'invites', code);
   const snap = await F.getDoc(ref);
@@ -82,16 +92,28 @@ export async function gate() {
   const d = snap.data(), name = d.name;
   if (ended(d)) throw blocked('ended', { who: name });
 
-  if (!d.deviceUid) await take(user.uid, code, 'fresh');
-  else if (d.deviceUid !== user.uid) {
-    if (inFree(d)) await take(user.uid, code, 'free');
-    else {
-      const left = MAX_MOVES - (d.moves || 0);
-      // מעבר נספר רק בלחיצה, כדי שפתיחה מקרית במכשיר ישן לא "תשרוף" מעבר
-      throw blocked(left > 0 ? 'moved' : 'limit', { who: name, left, move: () => take(user.uid, code, 'count', d.moves || 0) });
+  if (d.deviceUid === uid) {
+    // אחרי אישור המנהל, רשומת המכשיר כבר קיימת; בכל מקרה מוודאים
+    if (!d.lastSeen || Date.now() - d.lastSeen.toMillis() > 10 * 60e3)
+      F.updateDoc(ref, { lastSeen: F.serverTimestamp() }).catch(() => {}); // כניסה אחרונה (לא מחכים)
+  } else {
+    if (!d.email) throw blocked('noemail', { who: name });
+    // המכשיר צריך הוכחה שבעל ה-Gmail הרשום התחבר בו
+    const bnd = await F.getDoc(F.doc(db, 'bindings', uid)).catch(() => null);
+    if (bnd?.data()?.email !== d.email) {
+      const prove = async () => {
+        const email = await proveGmail(uid, code, d.email);
+        if (email !== d.email) throw blocked('wrong', { who: name, email, prove });
+      };
+      throw blocked('google', { who: name, hint: mask(d.email), prove });
     }
-  } else if (!d.lastSeen || Date.now() - d.lastSeen.toMillis() > 10 * 60e3) {
-    F.updateDoc(ref, { lastSeen: F.serverTimestamp() }).catch(() => {}); // כניסה אחרונה (לא מחכים)
+    if (!d.deviceUid) await take(uid, code, 'fresh');
+    else if (inFree(d)) await take(uid, code, 'free');
+    else {
+      if (d.pendingUid !== uid)
+        await F.updateDoc(ref, { pendingUid: uid, pendingAt: F.serverTimestamp(), pendingInfo: deviceInfo() }).catch(() => {});
+      throw blocked('pending', { who: name });
+    }
   }
 
   trial.ends = d.expiresAt.toMillis();
@@ -107,8 +129,10 @@ export async function gate() {
 // ---- מסכי חסימה ----
 const TEXT = {
   ended: ['תקופת הניסיון הסתיימה', 'תודה שניסית את האפליקציה. כדי להמשיך, אפשר ליצור איתי קשר.', 'תקופת הניסיון שלי הסתיימה'],
-  moved: ['הקישור פעיל במכשיר אחר', 'הקישור האישי עובד בכל פעם במכשיר אחד. אפשר להעביר אותו למכשיר הזה, ואז הוא יפסיק לעבוד במכשיר הקודם.', ''],
-  limit: ['הקישור הועבר יותר מדי פעמים', 'הקישור כבר הועבר בין מכשירים את מספר הפעמים המרבי. צור איתי קשר ואפתח אותו מחדש.', 'הקישור שלי הועבר יותר מדי פעמים, אפשר לפתוח אותו מחדש?'],
+  google: ['כניסה עם Google', 'כדי להיכנס, התחברו עם חשבון ה-Google שנרשם עבורכם.', ''],
+  wrong: ['החשבון הזה לא מורשה', 'הקישור הזה שייך לחשבון Google אחר. אם התחברתם בטעות, נסו שוב עם החשבון הנכון.', 'אני לא מצליח להיכנס עם חשבון ה-Google שלי'],
+  pending: ['ממתין לאישור', 'זה מכשיר חדש. נשלחה בקשה לאישור, ואחרי האישור האפליקציה תיפתח כאן (ותפסיק לעבוד במכשיר הקודם).', 'החלפתי מכשיר, אפשר לאשר את המכשיר החדש?'],
+  noemail: ['הקישור צריך עדכון', 'הקישור הזה עדיין לא מחובר לחשבון Google. אפשר לבקש ממני לעדכן אותו.', 'הקישור שלי צריך עדכון לחשבון Google'],
   invalid: ['הקישור לא פעיל', 'הקישור לא קיים או שבוטל. אפשר לבקש קישור חדש.', 'הקישור שלי לא פעיל'],
   nocode: ['הכניסה בהזמנה בלבד', 'כדי להיכנס צריך קישור אישי. אפשר לבקש אותו ממני.', 'אשמח לקבל קישור לאפליקציה'],
   notadmin: ['החשבון הזה לא מורשה', 'נכנסת עם חשבון Google שאין לו גישה לאפליקציה.', ''],
@@ -123,17 +147,19 @@ export function renderBlocked(view, err) {
   const [title, body, ask] = TEXT[kind] || TEXT.error;
   const msg = ['שלום, לגבי אפליקציית צמחי המרפא', err.who && `(${err.who})`, ask && `- ${ask}`].filter(Boolean).join(' ');
   const contact = !ask ? '' : CONTACT.whatsapp
-    ? `<a class="btn gate-btn${kind === 'moved' ? ' alt' : ''}" href="https://wa.me/${CONTACT.whatsapp}?text=${encodeURIComponent(msg)}" target="_blank" rel="noopener">שליחת הודעה בוואטסאפ</a>`
+    ? `<a class="btn gate-btn${kind === 'wrong' ? ' alt' : ''}" href="https://wa.me/${CONTACT.whatsapp}?text=${encodeURIComponent(msg)}" target="_blank" rel="noopener">שליחת הודעה בוואטסאפ</a>`
     : `<p class="gate-note">אפשר לפנות למי ששלח לך את הקישור.</p>`;
   document.body.classList.add('gated');
   view.className = 'scr gate';
   view.innerHTML = `<div class="gate-box">
     <img src="../icons/icon-192.png" alt="" width="72" height="72">
     <h1>${title}</h1><p>${body}</p>
-    ${kind === 'moved' ? `<button class="btn gate-btn" data-act="move">להעביר למכשיר הזה</button>
-      <p class="gate-note">${err.left === 1 ? 'נשאר מעבר אחד' : `נשארו ${err.left} מעברים`} מתוך ${MAX_MOVES}.</p>` : ''}
+    ${kind === 'google' ? `<button class="btn gate-btn" data-act="google">כניסה עם Google</button>
+      <p class="gate-note" dir="ltr">${esc(err.hint || '')}</p>` : ''}
+    ${kind === 'wrong' ? `<p class="gate-note" dir="ltr">${esc(err.email || '')}</p><button class="btn gate-btn" data-act="google">ניסיון עם חשבון אחר</button>` : ''}
     ${contact}
     ${kind === 'error' || kind === 'slow' ? '<button class="btn gate-btn" data-act="retry">נסה שוב</button>' : ''}
+    ${kind === 'pending' ? '<button class="btn gate-btn alt" data-act="retry">בדיקה אם אושר</button>' : ''}
     ${kind === 'notadmin' ? '<button class="btn gate-btn" data-act="out">יציאה מהחשבון</button>' : ''}
     ${kind === 'notadmin' ? '' : '<button class="gate-admin" data-act="admin">כניסת מנהל</button>'}
   </div>`;
@@ -147,10 +173,16 @@ export function renderBlocked(view, err) {
       try { await signInGoogle(); location.reload(); }
       catch (e) { if (e.code !== 'auth/popup-closed-by-user' && e.code !== 'auth/cancelled-popup-request') b.textContent = 'הכניסה נכשלה, נסה שוב'; }
     }
-    if (act === 'move') {
-      b.disabled = true; b.textContent = 'מעביר…';
-      try { await err.move(); location.reload(); }
-      catch { b.textContent = 'ההעברה נכשלה, נסה שוב'; b.disabled = false; }
+    if (act === 'google') {
+      b.disabled = true;
+      try { await err.prove(); location.reload(); }
+      catch (e) {
+        if (e.blocked) return renderBlocked(view, e);
+        b.disabled = false;
+        if (e.code === 'auth/popup-closed-by-user' || e.code === 'auth/cancelled-popup-request') return;
+        if (e.code === 'auth/popup-blocked') { b.textContent = 'החלון נחסם, לחצו שוב'; return; }
+        b.textContent = 'הכניסה נכשלה, נסו שוב';
+      }
     }
   };
 }

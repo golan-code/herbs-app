@@ -6,14 +6,15 @@ const { initializeApp } = await import(`https://www.gstatic.com/firebasejs/${V}/
 export const A = await import(`https://www.gstatic.com/firebasejs/${V}/firebase-auth.js`);
 export const F = await import(`https://www.gstatic.com/firebasejs/${V}/firebase-firestore.js`);
 
-const app = initializeApp({
+const CONFIG = {
   apiKey: 'AIzaSyCHKNgfQVqlOMpla5lNV_YwIQ-OZm927lw',
   authDomain: 'golan-herbs-app.firebaseapp.com',
   projectId: 'golan-herbs-app',
   storageBucket: 'golan-herbs-app.firebasestorage.app',
   messagingSenderId: '94834754853',
   appId: '1:94834754853:web:90cb0b2d51c5f7b34586cc',
-});
+};
+const app = initializeApp(CONFIG);
 
 export const local = /^(localhost|127\.0\.0\.1)$/.test(location.hostname) && !/[?&]prod\b/.test(location.search);
 
@@ -27,6 +28,28 @@ export const db = F.initializeFirestore(app, {
 if (local) {
   A.connectAuthEmulator(auth, 'http://127.0.0.1:9099', { disableWarnings: true });
   F.connectFirestoreEmulator(db, '127.0.0.1', 8080);
+}
+
+// הוכחת Gmail של משתמש: מופע Firebase נפרד, כדי שהמכשיר יישאר מזוהה כמשתמש האנונימי שלו.
+// חיבור ה-Google כאן לא נשמר (רק בזיכרון), ומתנתקים ממנו מיד אחרי ההוכחה.
+const gApp = initializeApp(CONFIG, 'gmail-proof');
+const gAuth = A.initializeAuth(gApp, { persistence: A.inMemoryPersistence, popupRedirectResolver: A.browserPopupRedirectResolver });
+const gdb = F.getFirestore(gApp);
+if (local) {
+  A.connectAuthEmulator(gAuth, 'http://127.0.0.1:9099', { disableWarnings: true });
+  F.connectFirestoreEmulator(gdb, '127.0.0.1', 8080);
+}
+// מחזיר את המייל שהתחבר. אם הוא המייל הרשום: כותב הוכחה למכשיר uid. אחרת: רושם ניסיון שגוי בקוד.
+export async function proveGmail(uid, code, expected) {
+  const p = new A.GoogleAuthProvider();
+  p.setCustomParameters({ prompt: 'select_account' });
+  const { user } = await A.signInWithPopup(gAuth, p);
+  const email = (user.email || '').toLowerCase();
+  try {
+    if (email === expected) await F.setDoc(F.doc(gdb, 'bindings', uid), { email, at: F.serverTimestamp() });
+    else await F.updateDoc(F.doc(gdb, 'invites', code), { wrongEmail: email, wrongAt: F.serverTimestamp() }).catch(() => {});
+  } finally { await A.signOut(gAuth).catch(() => {}); }
+  return email;
 }
 
 export const ready = () => auth.authStateReady().then(() => auth.currentUser);
