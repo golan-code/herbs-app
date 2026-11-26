@@ -110,8 +110,13 @@ export async function gate() {
     if (!d.deviceUid) await take(uid, code, 'fresh');
     else if (inFree(d)) await take(uid, code, 'free');
     else {
-      if (d.pendingUid !== uid)
-        await F.updateDoc(ref, { pendingUid: uid, pendingAt: F.serverTimestamp(), pendingInfo: deviceInfo() }).catch(() => {});
+      if (d.pendingUid !== uid) {
+        const request = () => F.updateDoc(ref, { pendingUid: uid, pendingAt: F.serverTimestamp(), pendingInfo: deviceInfo() });
+        // מכשיר שהיה מאושר והגישה הועברה ממנו: לא מבקש לבד (כדי שלא יהיה פינג-פונג אחרי אישור), רק בלחיצה
+        const mine = await F.getDoc(F.doc(db, 'devices', uid)).catch(() => null);
+        if (mine?.data()?.code === code) throw blocked('replaced', { who: name, request });
+        await request().catch(() => {});
+      }
       throw blocked('pending', { who: name });
     }
   }
@@ -132,6 +137,7 @@ const TEXT = {
   google: ['כניסה עם Google', 'כדי להיכנס, התחברו עם חשבון ה-Google שנרשם עבורכם.', ''],
   wrong: ['החשבון הזה לא מורשה', 'הקישור הזה שייך לחשבון Google אחר. אם התחברתם בטעות, נסו שוב עם החשבון הנכון.', 'אני לא מצליח להיכנס עם חשבון ה-Google שלי'],
   pending: ['ממתין לאישור', 'זה מכשיר חדש. נשלחה בקשה לאישור, ואחרי האישור האפליקציה תיפתח כאן (ותפסיק לעבוד במכשיר הקודם).', 'החלפתי מכשיר, אפשר לאשר את המכשיר החדש?'],
+  replaced: ['הגישה הועברה למכשיר אחר', 'הקישור פעיל עכשיו במכשיר אחר. אם אתם רוצים להשתמש דווקא במכשיר הזה, אפשר לבקש להחזיר את הגישה לכאן.', ''],
   noemail: ['הקישור צריך עדכון', 'הקישור הזה עדיין לא מחובר לחשבון Google. אפשר לבקש ממני לעדכן אותו.', 'הקישור שלי צריך עדכון לחשבון Google'],
   invalid: ['הקישור לא פעיל', 'הקישור לא קיים או שבוטל. אפשר לבקש קישור חדש.', 'הקישור שלי לא פעיל'],
   nocode: ['הכניסה בהזמנה בלבד', 'כדי להיכנס צריך קישור אישי. אפשר לבקש אותו ממני.', 'אשמח לקבל קישור לאפליקציה'],
@@ -159,6 +165,7 @@ export function renderBlocked(view, err) {
     ${kind === 'wrong' ? `<p class="gate-note" dir="ltr">${esc(err.email || '')}</p><button class="btn gate-btn" data-act="google">ניסיון עם חשבון אחר</button>` : ''}
     ${contact}
     ${kind === 'error' || kind === 'slow' ? '<button class="btn gate-btn" data-act="retry">נסה שוב</button>' : ''}
+    ${kind === 'replaced' ? '<button class="btn gate-btn" data-act="request">לבקש להחזיר לכאן</button>' : ''}
     ${kind === 'pending' ? '<button class="btn gate-btn alt" data-act="retry">בדיקה אם אושר</button>' : ''}
     ${kind === 'notadmin' ? '<button class="btn gate-btn" data-act="out">יציאה מהחשבון</button>' : ''}
     ${kind === 'notadmin' ? '' : '<button class="gate-admin" data-act="admin">כניסת מנהל</button>'}
@@ -172,6 +179,11 @@ export function renderBlocked(view, err) {
     if (act === 'admin') {
       try { await signInGoogle(); location.reload(); }
       catch (e) { if (e.code !== 'auth/popup-closed-by-user' && e.code !== 'auth/cancelled-popup-request') b.textContent = 'הכניסה נכשלה, נסה שוב'; }
+    }
+    if (act === 'request') {
+      b.disabled = true; b.textContent = 'שולח…';
+      try { await err.request(); location.reload(); }
+      catch { b.textContent = 'השליחה נכשלה, נסו שוב'; b.disabled = false; }
     }
     if (act === 'google') {
       b.disabled = true;
