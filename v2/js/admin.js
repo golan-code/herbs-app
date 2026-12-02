@@ -70,6 +70,12 @@ function shell(user) {
     <div class="list" id="list"><p class="msg">טוען…</p></div>
   </section>
 
+  <section class="card"><h2>מעבר מכשירים</h2>
+    <p class="msg">משחרר את כל הקודים מהמכשירים שלהם, בלי לנעול ובלי לשנות תוקף. כל משתמש ייכנס שוב עם ה-Gmail שלו, והמכשיר הראשון שייכנס יקבל את הגישה (עם 30 דקות למעבר חינם, למשל מ-Safari למסך הבית). שימושי אחרי מעבר לכתובת חדשה.</p>
+    <div class="row" style="margin-top:10px"><button class="b alt" id="resetall">איפוס כל המכשירים</button></div>
+    <p class="msg" id="rmsg"></p>
+  </section>
+
   <section class="card"><h2>נתוני הצמחים</h2>
     <p class="msg" id="dstat">בודק…</p>
     <div class="row" style="margin-top:10px"><div class="grow"><label for="file">העלאת קובץ herbs-data.json (מחליף את הנתונים הקיימים)</label><input type="file" id="file" accept=".json,application/json"></div>
@@ -85,6 +91,7 @@ function shell(user) {
   $('#list').onclick = onAction;
   $('#file').onchange = () => { $('#up').disabled = !$('#file').files.length; };
   $('#up').onclick = upload;
+  $('#resetall').onclick = resetAll;
 }
 
 async function createInvite(e) {
@@ -179,6 +186,24 @@ async function onAction(e) {
       }
     }
   } catch (err) { alert('הפעולה נכשלה: ' + (err.code || err.message)); }
+}
+
+// משחרר את כל הקודים מהמכשירים (כמו "איפוס מכשיר" בכל קוד)
+async function resetAll() {
+  const rows = invites.filter(d => d.deviceUid || d.pendingUid || d.claimedAt);
+  if (!rows.length) { $('#rmsg').textContent = 'אין קודים מחוברים למכשיר.'; return; }
+  if (!confirm(`לאפס את המכשירים של ${rows.length} קודים? כל משתמש יצטרך להיכנס שוב עם ה-Gmail שלו.`)) return;
+  $('#resetall').disabled = true; $('#rmsg').textContent = 'מאפס…';
+  try {
+    for (let i = 0; i < rows.length; i += 400) {
+      const b = F.writeBatch(db);
+      rows.slice(i, i + 400).forEach(d => b.update(F.doc(db, 'invites', d.id),
+        { deviceUid: null, claimedAt: null, pendingUid: null, pendingAt: null, pendingInfo: null }));
+      await b.commit();
+    }
+    $('#rmsg').textContent = `אופסו ${rows.length} קודים.`;
+  } catch (err) { $('#rmsg').textContent = 'האיפוס נכשל: ' + (err.code || err.message); }
+  $('#resetall').disabled = false;
 }
 
 // ---------- נתונים ----------
