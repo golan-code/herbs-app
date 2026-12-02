@@ -1,7 +1,7 @@
 // הכתובת הישנה של האפליקציה. מעביר לכתובת החדשה, ולוקח איתו את קוד ההזמנה והמועדפים מהטלפון.
 // אין כאן קוד של האפליקציה ואין נתונים.
 (async () => {
-  const NEW = 'https://golan-herbs-app.web.app';
+  const NEW = 'https://herbalbook.app';
   let path = location.pathname.replace(/^\/herbs-app/, '');
   if (!/^\/(v2|v2-d|v2-original)\//.test(path)) path = '/v2/';
   const u = new URL(NEW + path);
