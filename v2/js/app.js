@@ -1,6 +1,7 @@
 // נקודת הכניסה: טעינת נתונים, ניתוב בין מסכים, סרגל תחתון.
 // להוספת מסך חדש (פתולוגיות, פורמולות, מקרה חי): יוצרים קובץ ב-screens/ ומוסיפים שורה ל-ROUTES,
 // ואם צריך כפתור בסרגל התחתון, שורה ל-NAV.
+import './migrate.js'; // ראשון: מועדפים שהגיעו מהכתובת הישנה
 import { load } from './store.js';
 import { gate, renderBlocked, iosTip } from './access.js';
 import { loadLeadPhotos } from './commons.js';

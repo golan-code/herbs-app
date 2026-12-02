@@ -46,7 +46,7 @@ v2/data/images.json      תמונות (ציבורי). lessons.json — ריק; �
 ```
 npm install                 # פעם אחת
 npm run test:rules          # בדיקות כללים (צריך Java)
-npm run emulators           # אמולטורים auth+firestore (פרויקט golan-herbs-app)
+npm run emulators           # אמולטורים auth+firestore+hosting (האתר ב-localhost:5000)
 ```
 אתר מקומי: שרת סטטי על התיקייה (פורט 8000), כתובת `http://localhost:8000/v2/`.
 - האמולטור מתחיל ריק: להיכנס כמנהל ב-admin.html (באמולטור אפשר `signInWithCredential` עם
@@ -56,5 +56,9 @@ npm run emulators           # אמולטורים auth+firestore (פרויקט go
 - דפדפן הבדיקה שומר קבצים במטמון: לרענן עם `fetch(url, {cache:'reload'})` או שרת עם `Cache-Control: no-store`.
 
 ## פריסה
-- קוד: push ל-main → GitHub Pages מתעדכן תוך 1–2 דקות.
+- **מעבר (דצמבר 2026):** האתר עובר ל-Firebase Hosting (`golan-herbs-app.web.app`, או דומיין משלו), והריפו נהיה פרטי.
+  הכתובת הישנה ב-GitHub Pages הופכת לדף מעבר בלבד (`tools/old-site-redirect/`, בריפו ציבורי נפרד בשם herbs-app),
+  שמעביר את קוד ההזמנה והמועדפים (`?m=`, נקלט ב-`v2/js/migrate.js`). אחרי המעבר: "איפוס כל המכשירים" בדף הניהול.
+- קוד: `npm run deploy:hosting` (מעלה את תיקיית הריפו לפי `ignore` ב-firebase.json; herbs-data.json חסום גם שם).
+  לבדוק לפני העלאה שהרשימה לא כוללת קבצים פרטיים.
 - כללים: `npm run deploy:rules` (לשאול לפני).
